@@ -27,4 +27,5 @@ jobs:
     - uses: denoland/setup-deno@v2
       with:
         deno-version: v2.x
+    - run: deno install --prod
     - run: deno check index.js
