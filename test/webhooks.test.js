@@ -10,7 +10,7 @@ const repository = "gbv/test"
 const secret = "test-secret"
 const originalDirectory = process.cwd()
 
-let app, marker, testDirectory
+let app, arrayLast, marker, testDirectory
 
 function webhook({ event, payload = {}, repo = repository, key = secret, signed = true }) {
   const body = JSON.stringify({ repository: { full_name: repo }, ...payload })
@@ -32,10 +32,10 @@ async function withoutCommand(req) {
   return response
 }
 
-async function waitForCommand() {
+async function waitForCommand(file = marker) {
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
-      await fs.access(marker)
+      await fs.access(file)
       return
     } catch (error) {
       await delay(25)
@@ -47,6 +47,7 @@ async function waitForCommand() {
 before(async () => {
   testDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "github-webhook-handler-test-"))
   marker = path.join(testDirectory, "command-ran")
+  arrayLast = path.join(testDirectory, "array-last")
   const common = {
     path: testDirectory,
     command: "node -e \"require('node:fs').writeFileSync('command-ran', '')\"",
@@ -55,9 +56,24 @@ before(async () => {
     secret,
     verbosity: "none",
     webhooks: [
+      // Standard matching rule.
       { ...common, repository, event: "push", ref: "refs/heads/main" },
+      // Same repository with independent secrets.
       { ...common, repository: "gbv/multiple", event: "push", secret: "first-secret" },
       { ...common, repository: "gbv/multiple", event: "workflow_run", secret: "second-secret" },
+      // Command arrays stop after the first failure.
+      {
+        ...common,
+        repository: "gbv/commands",
+        event: "push",
+        verbosity: "error",
+        command: [
+          common.command,
+          "node -e \"process.exit(1)\"",
+          "node -e \"require('node:fs').writeFileSync('array-last', '')\"",
+        ],
+      },
+      // Repository matching can use a custom filter instead of a shortcut.
       {
         ...common,
         filter: {
@@ -66,6 +82,7 @@ before(async () => {
         },
         secret: "custom-secret",
       },
+      // skipValidation applies only when this rule itself matches.
       { ...common, repository: "gbv/skip", event: "push", skipValidation: true },
     ],
   }
@@ -78,7 +95,7 @@ before(async () => {
   }
 })
 
-beforeEach(() => fs.rm(marker, { force: true }))
+beforeEach(() => Promise.all([marker, arrayLast].map(file => fs.rm(file, { force: true }))))
 after(() => fs.rm(testDirectory, { recursive: true, force: true }))
 
 describe("POST /", () => {
@@ -86,6 +103,22 @@ describe("POST /", () => {
     const response = await webhook({ event: "push", payload: { ref: "refs/heads/main" } })
     assert.equal(response.status, 200)
     await waitForCommand()
+  })
+
+  it("runs command arrays sequentially and stops after a failure", async () => {
+    const errors = []
+    const originalError = console.error
+    console.error = (...message) => errors.push(message.join(" "))
+    try {
+      const response = await webhook({ event: "push", repo: "gbv/commands" })
+      assert.equal(response.status, 200)
+      await waitForCommand()
+      await delay(100)
+      await assert.rejects(fs.access(arrayLast), { code: "ENOENT" })
+      assert.ok(errors.join("\n").includes("Command failed: node -e \"process.exit(1)\" with exit code 1."))
+    } finally {
+      console.error = originalError
+    }
   })
 
   it("ignores authenticated unmatched events", async () => {

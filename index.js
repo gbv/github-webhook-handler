@@ -175,17 +175,14 @@ app.post("/", (req, res) => {
     }
     const verified = isVerified({ match, req })
     if (verified) {
-      let command = ""
       // Add delay if needed
       const delay = parseInt(match.delay ?? config.delay ?? 0)
-      if (delay) {
-        command += `sleep ${delay}; `
-      }
       // Add environment variables if needed
+      let environment = ""
       _.forEach(match.env || {}, (env, path) => {
         let value = _.get(req, path)
         if (_.isString(value)) {
-          command += `${env}='${value}'; `
+          environment += `${env}='${value}'; `
         }
       })
       // For "release" event with action "published" or "released", compare version numbers if applicable and don't run command if it's a new major release or a downgrade
@@ -211,26 +208,36 @@ app.post("/", (req, res) => {
           // Skip error (non-existent package.json, misformed package.json, etc.)
         }
       }
-      command += `cd ${match.path} && ${match.command}`
-      log(`Command running: ${command}`)
-      let output = ""
-      const pc = exec(command)
-      // Note: stdout and stderr might not arrive in right order, but this can't be fixed as pipes are buffered.
-      pc.stdout.on("data", (data) => {
-        output += data
-      })
-      pc.stderr.on("data", (data) => {
-        output += data
-      })
-      pc.on("exit", (code, signal) => {
-        if (code !== null && code === 0) {
-          output && log(output, { level: "verbose" })
-          log("Command succeeded.")
-        } else {
-          output && log(output, { level: "error" })
-          log(`Command failed ${code !== null ? `with exit code ${code}` : `after being terminated by signal ${signal}`}.`, { level: "error" })
-        }
-      })
+      const commands = _.isArray(match.command) ? match.command : [match.command]
+      const runCommand = (index = 0) => {
+        const selected = commands[index]
+        const command = `${index === 0 && delay ? `sleep ${delay}; ` : ""}${environment}cd ${match.path} && ${selected}`
+        log(`Command running: ${command}`)
+        let output = ""
+        const pc = exec(command)
+        // Note: stdout and stderr might not arrive in right order, but this can't be fixed as pipes are buffered.
+        pc.stdout.on("data", (data) => {
+          output += data
+        })
+        pc.stderr.on("data", (data) => {
+          output += data
+        })
+        pc.on("exit", (code, signal) => {
+          if (code !== null && code === 0) {
+            output && log(output, { level: "verbose" })
+            if (index + 1 < commands.length) {
+              runCommand(index + 1)
+            } else {
+              log("Command succeeded.")
+            }
+          } else {
+            output && log(output, { level: "error" })
+            const failed = commands.length > 1 ? `: ${selected}` : ""
+            log(`Command failed${failed} ${code !== null ? `with exit code ${code}` : `after being terminated by signal ${signal}`}.`, { level: "error" })
+          }
+        })
+      }
+      runCommand()
     } else {
       log("Skipping workflow as signature does not match", { level: "warn" })
       code = 403
