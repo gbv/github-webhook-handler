@@ -5,14 +5,17 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
+permissions:
+  contents: write
+
 jobs:
   github-release:
     runs-on: ubuntu-latest
     steps:
     - name: Create GitHub release
-      uses: softprops/action-gh-release@v2
+      uses: softprops/action-gh-release@v3
       with:
         name: GitHub Webhook Handler ${{ github.ref_name }}
-        body: TODO
+        generate_release_notes: true
         draft: true
         prerelease: false

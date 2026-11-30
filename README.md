@@ -75,10 +75,11 @@ If `event` is set to "release" and `action` is set to "released" or "published",
 It is possible to configure webhooks without signature validation. **Experimental feature! Please use with caution!** To use this, do not configure a secret (or if a global secret is configured, set the webhook's secret to an empty string) and set `skipValidation` to `true`.
 
 ### Status Codes
-- Status 200 (OK) will be returned when a matching webhook was found (the command itself is run asynchronously, so a failed command will not return an error code).
+- Status 200 (OK) will be returned when a matching webhook was found. This confirms that the webhook was accepted, not that its command completed successfully; commands run asynchronously.
+- Status 204 (No Content) will be returned for an authenticated event from a configured repository when no webhook rule matches. No command is run and the response body is empty.
 - Status 400 (Bad Request) will be returned when there is an issue parsing the request body.
-- Status 403 (Forbidden) will be returned when there was a matching webhook, but the signature could not be validated.
-- Status 404 (Not Found) will be returned when no matching webhook was found.
+- Status 403 (Forbidden) will be returned when a request from a configured repository requires a signature, but the signature is missing or could not be validated.
+- Status 404 (Not Found) will be returned when an event without a matching webhook rule comes from an unknown repository.
 
 ## Webhook setup
 On your GitHub repository page, go to Settings - Webhooks - Add Webhook:

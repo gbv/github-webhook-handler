@@ -118,7 +118,7 @@ import { exec } from "node:child_process"
 import express from "express"
 import bodyParser from "body-parser"
 
-let app = express()
+export const app = express()
 
 // Saves a valid raw JSON body to req.rawBody
 // Credits to https://stackoverflow.com/a/35651853/90674
@@ -132,12 +132,12 @@ app.use(bodyParser.json({
 
 import Version from "./version.js"
 
-function isVerified({ match, req }) {
+function isVerified({ match, req, allowSkipValidation = true }) {
   if (!match || !req) {
     return false
   }
   const secret = match.secret ?? config.secret
-  let verified = !!match.skipValidation
+  let verified = allowSkipValidation && !!match.skipValidation
   if (secret && req.rawBody && req.headers["x-hub-signature"]) {
     const sig = "sha1=" + crypto.createHmac("sha1", secret).update(req.rawBody).digest("hex")
     verified = req.headers["x-hub-signature"] === sig
@@ -241,12 +241,32 @@ app.post("/", (req, res) => {
     const repository = _.get(req, propertyMappings.repository, "unknown")
     const event = _.get(req, propertyMappings.event, "unknown")
     // Separately handle ping event
-    const repoMatches = config.webhooks.filter(entry => entry.repository === repository)
+    const repoMatches = config.webhooks.filter(entry =>
+      _.isEqual(entry.filter[propertyMappings.repository], repository),
+    )
     if (event === "ping" && repoMatches.length) {
       const verified = repoMatches.map(match => isVerified({ match, req }))
       message = `Acknowledging ping, ${repoMatches.length} webhooks for repository ${repository} found.`
       if (verified.includes(false)) {
         message += " (Warning: Verification failed for some or all of the webhook matches.)"
+      }
+    } else if (repoMatches.length) {
+      const verified = repoMatches.some(match => isVerified({
+        match,
+        req,
+        allowSkipValidation: false,
+      }))
+      if (verified) {
+        config.log({
+          message: `Ignoring webhook event ${event} from ${repository}: no matching rule.`,
+          level: "verbose",
+        })
+        code = 204
+        message = ""
+      } else {
+        config.warn(`Request from known repository ${repository} (event: ${event}) could not be authenticated.`)
+        code = 403
+        message = "Request body was not signed or verification failed"
       }
     } else {
       const logMessage = `Error: Received request from repository ${repository} (event: ${event}) that does not match any webhook`
@@ -265,7 +285,13 @@ app.post("/", (req, res) => {
       message = "No matching webhook found"
     }
   }
-  res.status(code).send(message)
+  if (code === 204) {
+    res.status(code).end()
+  } else {
+    res.status(code).send(message)
+  }
 })
 
-app.listen(port, () => config.log(`Listening on port ${port}!`))
+if (process.env.NODE_ENV !== "test") {
+  app.listen(port, () => config.log(`Listening on port ${port}!`))
+}
